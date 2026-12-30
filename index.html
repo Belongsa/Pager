@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>بيلونق | طلبك</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#eef2ec;color:#1f3a2e;text-align:center;padding:20px}
+body.ready{background:#1f7a4d;color:#fff}
+main{max-width:420px;margin:auto}
+[hidden]{display:none!important}
+input,button{font:inherit;padding:14px;margin:6px 0;width:100%;box-sizing:border-box;border-radius:10px;border:1px solid #9aab9f}
+button{background:#1f3a2e;color:#fff;border:0;font-weight:700}
+#num{font-size:96px;font-weight:800;margin:10px}
+#qr{display:inline-block;background:#fff;padding:16px}
+.row{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.row button{width:auto}
+</style>
+</head>
+<body>
+<main>
+<h1>بيلونق</h1>
+
+<form id="login" hidden>
+  <input id="email" type="email" placeholder="إيميل الموظف" required>
+  <input id="pass" type="password" placeholder="كلمة المرور" required>
+  <button>دخول</button>
+</form>
+
+<section id="staff" hidden>
+  <button id="add">طلب جديد</button>
+  <p id="qrTitle"></p>
+  <div id="qr" hidden></div>
+  <div id="list"></div>
+</section>
+
+<section id="customer" hidden>
+  <div id="num"></div>
+  <h2 id="status">لحظة...</h2>
+  <button id="alert">فعّل التنبيه</button>
+  <p>خلّ الصفحة مفتوحة وارفع صوت الجوال.</p>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getFirestore,collection,doc,addDoc,updateDoc,onSnapshot,query,where,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {getAuth,signInWithEmailAndPassword,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+
+// الصق إعدادات مشروعك من Firebase هنا
+const firebaseConfig = {
+  apiKey: "AIzaSyA6hANtVtxfvdgoz38o7BN4DfSQZ2-B3QI",
+  authDomain: "belong-bejar.firebaseapp.com",
+  projectId: "belong-bejar",
+  appId: "1:972510248335:web:08b7387a6b6c6dbb239ffa"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const $ = id => document.getElementById(id);
+const orderId = new URLSearchParams(location.search).get("o");
+
+if (orderId) customer(); else staff();
+
+function customer(){
+  $("customer").hidden = false;
+  let audio, ready = false, timer;
+  const ring = () => {
+    navigator.vibrate?.([500,200,500]);
+    if (!audio) return;
+    const o = audio.createOscillator();
+    o.frequency.value = 880;
+    o.connect(audio.destination);
+    o.start();
+    o.stop(audio.currentTime + 0.5);
+  };
+  const start = () => { if (ready && !timer) { ring(); timer = setInterval(ring, 1500); } };
+
+  $("alert").onclick = async () => {
+    if (ready) { clearInterval(timer); $("alert").hidden = true; return; }
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+    await audio.resume();
+    navigator.vibrate?.(100);
+    try { await navigator.wakeLock?.request("screen"); } catch {}
+    $("alert").textContent = "التنبيه مفعّل ✓";
+  };
+
+  onSnapshot(doc(db,"orders",orderId), snap => {
+    if (!snap.exists()) { $("status").textContent = "الطلب غير موجود"; return; }
+    const d = snap.data();
+    $("num").textContent = d.number;
+    ready = d.status === "ready";
+    $("status").textContent = ready ? "طلبك جاهز، تفضل استلمه" : "طلبك يتجهز";
+    document.body.classList.toggle("ready", ready);
+    if (ready) { $("alert").textContent = "وصلني، وقّف التنبيه"; start(); }
+  }, () => $("status").textContent = "تعذر الاتصال، حدّث الصفحة");
+}
+
+function staff(){
+  const auth = getAuth(app);
+  let stop;
+  $("login").onsubmit = e => {
+    e.preventDefault();
+    signInWithEmailAndPassword(auth, $("email").value, $("pass").value)
+      .catch(() => window.alert("بيانات الدخول غير صحيحة"));
+  };
+
+  onAuthStateChanged(auth, user => {
+    $("login").hidden = !!user;
+    $("staff").hidden = !user;
+    stop?.();
+    if (!user) return;
+    stop = onSnapshot(query(collection(db,"orders"), where("status","==","preparing")), s => {
+      $("list").replaceChildren(...s.docs.sort((a,b) => a.data().number - b.data().number).map(d => {
+        const row = document.createElement("div");
+        row.className = "row";
+        const name = document.createElement("button");
+        name.textContent = "QR " + d.data().number;
+        name.onclick = () => showQR(d.id, d.data().number);
+        const done = document.createElement("button");
+        done.textContent = "جاهز ✓";
+        done.onclick = () => {
+          updateDoc(d.ref, {status:"ready"});
+          $("qr").hidden = true;
+          $("qrTitle").textContent = "";
+        };
+        row.append(name, done);
+        return row;
+      }));
+    });
+  });
+
+  $("add").onclick = async () => {
+    const number = (Number(localStorage.getItem("n")) % 999) + 1;
+    localStorage.setItem("n", number);
+    const ref = await addDoc(collection(db,"orders"), {number, status:"preparing", at:serverTimestamp()});
+    showQR(ref.id, number);
+  };
+
+  function showQR(id, number){
+    $("qrTitle").textContent = "طلب رقم " + number + ": صوّر الكود";
+    $("qr").hidden = false;
+    $("qr").replaceChildren();
+    new QRCode($("qr"), {text: location.origin + location.pathname + "?o=" + id, width:220, height:220});
+  }
+}
+</script>
+</body>
+</html>
