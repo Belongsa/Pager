@@ -39,6 +39,7 @@ form,#customer,#qrTitle:not(:empty),.row,input,button,#qr{border-radius:2px}
 body.ready{background:#8b7648}
 body.ready h1 img{filter:invert(1)}
 body.ready #num{border:6px solid #8b7648;color:#161412}
+#screenQr{display:flex;justify-content:center;padding:10px}
 </style>
 </head>
 <body>
@@ -52,10 +53,16 @@ body.ready #num{border:6px solid #8b7648;color:#161412}
 </form>
 
 <section id="staff" hidden>
+  <input id="inv" inputmode="numeric" placeholder="رقم الفاتورة">
   <button id="add">طلب جديد</button>
   <p id="qrTitle"></p>
   <div id="qr" hidden></div>
   <div id="list"></div>
+</section>
+
+<section id="screen" hidden>
+  <h2 id="screenTitle">أهلاً بك</h2>
+  <div id="screenQr"></div>
 </section>
 
 <section id="customer" hidden>
@@ -139,9 +146,12 @@ function staff(){
 
   onAuthStateChanged(auth, user => {
     $("login").hidden = !!user;
-    $("staff").hidden = !user;
+    const isScreen = new URLSearchParams(location.search).has("screen");
+    $("staff").hidden = !user || isScreen;
+    $("screen").hidden = !user || !isScreen;
     stop?.();
     if (!user) return;
+    if (isScreen) { stop = showScreen(); return; }
     stop = onSnapshot(query(collection(db,"orders"), where("status","==","preparing")), s => {
       $("list").replaceChildren(...s.docs.sort((a,b) => a.data().number - b.data().number).map(d => {
         const row = document.createElement("div");
@@ -163,14 +173,40 @@ function staff(){
   });
 
   $("add").onclick = async () => {
-    const number = (Number(localStorage.getItem("n")) % 999) + 1;
-    localStorage.setItem("n", number);
+    const typed = $("inv").value.replace(/[٠-٩]/g, c => c.charCodeAt(0) - 1632).replace(/\D/g, "");
+    let number = Number(typed);
+    if (!number) {
+      number = (Number(localStorage.getItem("n")) % 999) + 1;
+      localStorage.setItem("n", number);
+    }
+    $("inv").value = "";
     const ref = await addDoc(collection(db,"orders"), {number, status:"preparing", at:serverTimestamp()});
     showQR(ref.id, number);
   };
 
+  // شاشة العميل: تعرض كود أحدث طلب لمدة دقيقتين
+  function showScreen(){
+    let latest = 0, current = "", hide;
+    const clear = () => { $("screenTitle").textContent = "أهلاً بك"; $("screenQr").replaceChildren(); };
+    return onSnapshot(query(collection(db,"orders"), where("status","==","preparing")), s => {
+      const list = s.docs.map(d => ({id:d.id, ...d.data({serverTimestamps:"estimate"})}))
+        .sort((a,b) => b.at.toMillis() - a.at.toMillis());
+      const o = list[0];
+      if (!o || o.at.toMillis() < latest) { current = ""; clear(); return; }
+      latest = o.at.toMillis();
+      const left = latest + 120000 - Date.now();
+      if (o.id === current || left <= 0) return;
+      current = o.id;
+      $("screenTitle").textContent = "فاتورة " + o.number + " · صوّر الكود";
+      $("screenQr").replaceChildren();
+      new QRCode($("screenQr"), {text: location.origin + location.pathname + "?o=" + o.id, width:300, height:300});
+      clearTimeout(hide);
+      hide = setTimeout(clear, left);
+    });
+  }
+
   function showQR(id, number){
-    $("qrTitle").textContent = "طلب رقم " + number + ": صوّر الكود";
+    $("qrTitle").textContent = "فاتورة " + number + ": صوّر الكود";
     $("qr").hidden = false;
     $("qr").replaceChildren();
     new QRCode($("qr"), {text: location.origin + location.pathname + "?o=" + id, width:220, height:220});
