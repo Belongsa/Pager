@@ -96,41 +96,57 @@ if (orderId) customer(); else staff();
 
 function customer(){
   $("customer").hidden = false;
-  let audio, ready = false, timer;
-  const ring = () => {
-    navigator.vibrate?.([500,200,500]);
+  const ref = doc(db,"orders",orderId), btn = $("alert");
+  let audio, timer, state, ping, acked = false, since;
+
+  const beep = () => {
+    navigator.vibrate?.([600,200,600]);
     if (!audio) return;
-    const o = audio.createOscillator();
-    o.frequency.value = 880;
-    o.connect(audio.destination);
-    o.start();
-    o.stop(audio.currentTime + 0.5);
+    audio.resume();
+    [0, 0.3, 0.6].forEach(t => {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = "square"; o.frequency.value = 1050; g.gain.value = 0.9;
+      o.connect(g).connect(audio.destination);
+      o.start(audio.currentTime + t); o.stop(audio.currentTime + t + 0.2);
+    });
   };
-  const start = () => { if (ready && !timer) { ring(); timer = setInterval(ring, 1500); } };
+  const stopRing = () => { clearInterval(timer); timer = null; navigator.vibrate?.(0); };
+  const update = () => {
+    const ringing = state === "ready" && !acked;
+    if (ringing && !timer) { beep(); timer = setInterval(beep, 2000); }
+    if (!ringing) stopRing();
+    btn.hidden = state === "done" || (state === "ready" && acked);
+    btn.textContent = !audio ? "اضغط لتفعيل صوت التنبيه" : ringing ? "وصلني، وقّف التنبيه" : "التنبيه مفعّل ✓";
+  };
 
-  $("alert").onclick = async () => {
-    if (ready) { clearInterval(timer); $("alert").hidden = true; return; }
-    audio = new (window.AudioContext || window.webkitAudioContext)();
+  btn.onclick = async () => {
+    if (audio && state === "ready") { acked = true; return update(); }
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
     await audio.resume();
-    navigator.vibrate?.(100);
+    beep();
     try { await navigator.wakeLock?.request("screen"); } catch {}
-    $("alert").textContent = "التنبيه مفعّل ✓";
+    update();
   };
 
-  const ref = doc(db,"orders",orderId);
   const render = snap => {
     if (!snap.exists()) { $("status").textContent = "الطلب غير موجود"; return; }
     const d = snap.data();
+    if (d.ping !== ping) { ping = d.ping; acked = false; }
+    state = d.status;
+    if (state === "ready") since = since || Date.now();
     $("num").textContent = d.number;
-    ready = d.status === "ready";
-    $("status").textContent = ready ? "طلبك جاهز، تفضل استلمه" : "طلبك يتجهز";
-    document.body.classList.toggle("ready", ready);
-    if (ready) { $("alert").textContent = "وصلني، وقّف التنبيه"; start(); }
+    $("status").textContent = state === "done" ? "بالعافية 🤍" : state === "ready" ? "طلبك جاهز، تفضل استلمه" : "طلبك يتجهز";
+    document.body.classList.toggle("ready", state === "ready");
+    update();
   };
+  update();
   onSnapshot(ref, render, () => {});
-  // تحقق احتياطي لو التحديث الفوري تأخر على بعض الجوالات
   const check = () => getDocFromServer(ref).then(render).catch(() => {});
-  const poll = setInterval(() => { if (ready) clearInterval(poll); else if (!document.hidden) check(); }, 4000);
+  const poll = setInterval(() => {
+    if (state === "done" || (since && Date.now() - since > 1800000)) clearInterval(poll);
+    else if (!document.hidden) check();
+  }, 4000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { audio?.resume(); check(); } });
   window.addEventListener("pageshow", check);
 }
@@ -152,20 +168,25 @@ function staff(){
     stop?.();
     if (!user) return;
     if (isScreen) { stop = showScreen(); return; }
-    stop = onSnapshot(query(collection(db,"orders"), where("status","==","preparing")), s => {
+    stop = onSnapshot(query(collection(db,"orders"), where("status","in",["preparing","ready"])), s => {
       $("list").replaceChildren(...s.docs.sort((a,b) => a.data().number - b.data().number).map(d => {
         const row = document.createElement("div");
         row.className = "row";
         const name = document.createElement("button");
         name.textContent = "QR " + d.data().number;
         name.onclick = () => showQR(d.id, d.data().number);
+        const isReady = d.data().status === "ready";
         const done = document.createElement("button");
-        done.textContent = "جاهز ✓";
+        done.textContent = isReady ? "تم التسليم" : "جاهز ✓";
         done.onclick = () => {
-          updateDoc(d.ref, {status:"ready"});
+          updateDoc(d.ref, {status: isReady ? "done" : "ready"});
           $("qr").hidden = true;
           $("qrTitle").textContent = "";
         };
+        if (isReady) {
+          name.textContent = "🔔 نبّه " + d.data().number;
+          name.onclick = () => updateDoc(d.ref, {ping: Date.now()});
+        }
         row.append(name, done);
         return row;
       }));
